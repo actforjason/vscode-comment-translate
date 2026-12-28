@@ -1,4 +1,4 @@
-import { ChatContext, ChatRequest, ChatResponseStream, CancellationToken, LanguageModelChatSelector, LanguageModelChat, lm, LanguageModelChatMessage, chat, ExtensionContext, Uri } from "vscode";
+import { ChatContext, ChatRequest, ChatResponseStream, CancellationToken, LanguageModelChat, lm, LanguageModelChatMessage, chat, ExtensionContext, Uri } from "vscode";
 import { getConfig } from "../configuration";
 import { getTranslatePrompt, getVarPrompt, getWordPrompt, getHoverTranslatePrompt } from "./prompt";
 import { getUserLanguage } from "../translate/manager";
@@ -6,9 +6,15 @@ import { getUserLanguage } from "../translate/manager";
 let model: LanguageModelChat | undefined;
 export async function getModel(): Promise<LanguageModelChat | undefined> {
     if (!model) {
-        const MODEL_SELECTOR: LanguageModelChatSelector = { vendor: 'copilot', family: 'gpt-4o' };
-        const models = await lm.selectChatModels(MODEL_SELECTOR);
-        model = models.find(m => m.family === MODEL_SELECTOR.family && m.vendor === MODEL_SELECTOR.vendor);
+        const models = await lm.selectChatModels({ vendor: 'copilot' });
+        if (models.length > 0) {
+            model =
+                models.find(m => m.family === 'auto' || m.id.toLowerCase().includes('auto')) ||
+                models[0];
+        } else {
+            const allModels = await lm.selectChatModels();
+            model = allModels[0];
+        }
     }
 
     return model;
@@ -22,7 +28,7 @@ class DefaultTranslateStrategy implements TranslateStrategy {
     //@ts-ignore
     async execute(request: ChatRequest, context: ChatContext, stream: ChatResponseStream, _token: CancellationToken): Promise<void> {
         // 默认翻译策略的实现
-        let model = await getModel();
+        let model = request.model || await getModel();
         if (!model) {
             return;
         }
@@ -61,7 +67,7 @@ class WordTranslateStrategy implements TranslateStrategy {
     //@ts-ignore
     async execute(request: ChatRequest, context: ChatContext, stream: ChatResponseStream, _token: CancellationToken): Promise<void> {
 
-        let model = await getModel();
+        let model = request.model || await getModel();
         if (!model) {
             return;
         }
@@ -86,7 +92,7 @@ class VariableTranslateStrategy implements TranslateStrategy {
     //@ts-ignore
     async execute(request: ChatRequest, context: ChatContext, stream: ChatResponseStream, _token: CancellationToken): Promise<void> {
 
-        let model = await getModel();
+        let model = request.model || await getModel();
         if (!model) {
             return;
         }

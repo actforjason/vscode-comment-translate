@@ -1,6 +1,6 @@
 
 import { ITranslate, ITranslateOptions } from 'comment-translate-manager';
-import { LanguageModelChat, LanguageModelChatMessage, LanguageModelChatSelector, lm } from 'vscode';
+import { LanguageModelChat, LanguageModelChatMessage, lm } from 'vscode';
 
 export class CopilotTranslate implements ITranslate {
 
@@ -13,15 +13,23 @@ export class CopilotTranslate implements ITranslate {
         if (this._model) {
             return this._model;
         }
-        const MODEL_SELECTOR: LanguageModelChatSelector = { vendor: 'copilot', family: 'gpt-4o' };
-        const models = await lm.selectChatModels(MODEL_SELECTOR);
-        this._model = models.find(m => m.family === MODEL_SELECTOR.family && m.vendor === MODEL_SELECTOR.vendor);
+        const models = await lm.selectChatModels({ vendor: 'copilot' });
+        if (models.length > 0) {
+            this._model =
+                models.find(m => m.family === 'auto' || m.id.toLowerCase().includes('auto')) ||
+                models[0];
+            return this._model;
+        }
+        const allModels = await lm.selectChatModels();
+        this._model = allModels[0];
         return this._model;
     }
 
     async translate(content: string, { to = 'auto' }: ITranslateOptions): Promise<string> {
         const messages = [
-            LanguageModelChatMessage.User(`translate me to ${to}. Return only translated text. Keep the rows consistent.`),
+            LanguageModelChatMessage.User(
+                `Translate to ${to}. Return only translated text with the exact same number of lines. Do not add blank lines. Preserve placeholders like ⟦0⟧ verbatim.`
+            ),
             LanguageModelChatMessage.User(content)
         ];
 

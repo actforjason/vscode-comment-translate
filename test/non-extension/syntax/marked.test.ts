@@ -109,6 +109,97 @@ describe("HTML visibility in markdown", () => {
     });
 });
 
+describe("List rendering and translation fallback", () => {
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        translateManager.opts.to = 'zh-CN';
+    });
+
+    afterEach(() => {
+        translateManager.opts.to = 'en';
+    });
+
+    test("should not split soft-wrapped unordered list items into extra bullets", async () => {
+        const input = [
+            "- First item with",
+            "  wrapped line.",
+            "- Second item with `code` and",
+            "  another wrapped line."
+        ].join("\n");
+
+        (translateManager.translate as jest.Mock).mockImplementationOnce(async (text: string) => text);
+
+        const result = await getMarkdownTextValue(input);
+        const bullets = result.result.split("\n").filter((line) => line.startsWith("- "));
+
+        expect(bullets).toHaveLength(2);
+        expect(bullets[0]).toBe("- First item with wrapped line.");
+        expect(bullets[1]).toBe("- Second item with `code` and another wrapped line.");
+    });
+
+    test("should translate list item with inline code as a single sentence using placeholders", async () => {
+        const input = "- Declarative `SubAgent` specs inherit the top-level `interrupt_on`\n  config by default.";
+
+        (translateManager.translate as jest.Mock).mockImplementationOnce(async (text: string) => {
+            expect(text).toBe("Declarative ⟦0⟧ specs inherit the top-level ⟦1⟧ config by default.");
+            return "声明式 ⟦ 0 ⟧ 规格默认继承顶级 ⟦1⟧ 配置。";
+        });
+
+        const result = await getMarkdownTextValue(input);
+        expect(result.result).toBe("- 声明式 `SubAgent` 规格默认继承顶级 `interrupt_on` 配置。");
+    });
+
+    test("should preserve sequential numbering for ordered lists", async () => {
+        const input = [
+            "1. First item",
+            "   wrapped line.",
+            "2. Second item"
+        ].join("\n");
+
+        (translateManager.translate as jest.Mock).mockImplementationOnce(async (text: string) => text);
+
+        const result = await getMarkdownTextValue(input);
+        expect(result.result).toBe("1. First item wrapped line.\n2. Second item");
+    });
+
+    test("should report reason instead of duplicating original text when translation is empty", async () => {
+        const input = "Declarative `SubAgent` specs inherit config.";
+
+        (translateManager.translate as jest.Mock).mockResolvedValueOnce("");
+
+        const result = await getMarkdownTextValue(input);
+        expect(result.hasTranslated).toBe(true);
+        expect(result.result).toBe("**Translate Error**: 翻译结果为空（请检查当前翻译源、网络或代理）");
+        expect(result.result).not.toContain("Declarative");
+    });
+
+    test("should append line mismatch reason when translated lines are fewer than source", async () => {
+        const input = "First line\n\nSecond line";
+
+        (translateManager.translate as jest.Mock).mockResolvedValueOnce("第一行");
+
+        const result = await getMarkdownTextValue(input);
+        expect(result.hasTranslated).toBe(true);
+        expect(result.result).toContain("第一行");
+        expect(result.result).toContain("译文行数不匹配（原文 2 行，译文 1 行）");
+        expect(result.result).not.toContain("Second line");
+    });
+
+    test("should ignore blank lines inserted by LLM between paragraphs", async () => {
+        const input = "First `a`\n\nSecond `b` and `c`\n\nThird `d`";
+
+        (translateManager.translate as jest.Mock).mockResolvedValueOnce(
+            "第一 ⟦0⟧\n\n第二 ⟦0⟧ 和 ⟦1⟧\n\n第三 ⟦0⟧"
+        );
+
+        const result = await getMarkdownTextValue(input);
+        expect(result.hasTranslated).toBe(true);
+        expect(result.result).toBe("第一 `a`\n\n第二 `b` 和 `c`\n\n第三 `d`");
+        expect(result.result).not.toContain("译文为空");
+    });
+});
+
 describe("Marked", () => {
     type TokenWithRange = marked.Token & {
         range: {

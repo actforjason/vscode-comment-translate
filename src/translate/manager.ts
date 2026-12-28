@@ -107,7 +107,7 @@ export function initTranslate(context: ExtensionContext) {
         translate: 'Copilot'
     },
     {
-        title: 'Tencent TranSmart translate',
+        title: 'Tencent TranSmart translate (已关闭)',
         ctor: TranSmartTranslate,
         translate: 'TranSmart'
     }];

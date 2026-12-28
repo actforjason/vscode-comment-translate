@@ -55,17 +55,26 @@ renderer.br = function () {
     return "\n";
 };
 
+const LIST_ITEM_SEPARATOR = "\0CT_LIST_ITEM\0";
+
 renderer.list = function (body, ordered, start) {
+    const items = body
+        .split(LIST_ITEM_SEPARATOR)
+        .map((item) => item.trim())
+        .filter(Boolean);
 
     if (ordered) {
-        return `${start}. ${body} \n`;
+        const startNum = typeof start === "number" ? start : 1;
+        return items.map((item, idx) => `${startNum + idx}. ${item}`).join("\n") + "\n\n";
     }
 
-    return body.split("\n").filter((item) => item).map((item) => "- " + item).join("\n") + "\n\n";
+    return items.map((item) => "- " + item).join("\n") + "\n\n";
 };
 
 renderer.listitem = function (text) {
-    return `${text} \n`;
+    // 合并列表项内部的软换行，避免被误拆成多个列表项，同时保留嵌套子列表换行
+    const normalized = text.replace(/\n(?!\s*(?:[-*+]|\d+\.)\s)/g, " ").trim();
+    return `${normalized}${LIST_ITEM_SEPARATOR}`;
 };
 renderer.paragraph = function (text) {
     return text + "\n\n";
@@ -106,50 +115,134 @@ export interface IMarkdownOptions {
     excludeCode?: boolean;
 }
 
-export async function getMarkdownTextValue(markStr: string, options?: IMarkdownOptions) {
-    let textArr: string[] = [];
-    let translatedTask: Promise<string>;
+interface IProtectedUnit {
+    masked: string;
+    codes: string[];
+    token: any;
+    slotIndex: number;
+}
 
-    async function translate(text: string) {
-        if (!translatedTask) {
-            translatedTask = translateManager.translate(textArr.join("\n"));
-        }
-        let translated = (await translatedTask).split("\n");
-        return translated[textArr.indexOf(text)];
+function protectInlineCode(text: string): { masked: string; codes: string[] } {
+    const codes: string[] = [];
+    // Protect fenced-style double/single backtick inline code spans with neutral placeholders
+    const masked = text.replace(/(`+)([^`]|(?<!`)\1(?!`))+?\1/g, (match) => {
+        const placeholder = `⟦${codes.length}⟧`;
+        codes.push(match);
+        return placeholder;
+    });
+    return { masked, codes };
+}
+
+function restoreInlineCode(text: string, codes: string[]): string {
+    let restored = text;
+    for (let i = 0; i < codes.length; i += 1) {
+        const placeholderRe = new RegExp(`⟦\\s*${i}\\s*⟧`, "g");
+        restored = restored.replace(placeholderRe, codes[i]);
     }
+    return restored;
+}
 
+function isTranslatableContainer(token: any): boolean {
+    if (token.type === "paragraph" || token.type === "heading") {
+        return typeof token.text === "string";
+    }
+    // In marked, tight list items hold a block-level `text` token with child `tokens`
+    if (token.type === "text" && Array.isArray(token.tokens) && typeof token.text === "string") {
+        return true;
+    }
+    return false;
+}
+
+export async function getMarkdownTextValue(markStr: string, options?: IMarkdownOptions) {
     let skipTranslate = false;
+    const tokens = marked.lexer(markStr);
 
-    marked.parse(markStr, {
-        walkTokens: (token) => {
-
-            // Skip translation only when HTML contains visible content (e.g. <div>text</div>, <img>).
-            // Invisible HTML like comments (<!-- -->) or non-visual tags (<br>, <hr>, <meta>) are preserved as-is.
-            if (token.type === "html" && hasVisibleHtmlContent(token.raw)) {
-                skipTranslate = true;
-            }
-
-            if (token.type === "link" && token.title) {
-                let title = unescape(token.title).trim();
-                if (title) {
-                    textArr = textArr.concat(title.split("\n"));
-                }
-            }
-
-            if (token.type === "text") {
-                let text = unescape(token.text).trim();
-                if (text.indexOf('$(') === 0) return;
-                // if(text.indexOf(" ") < 0) return ;
-                textArr = textArr.concat(text.split("\n"));
-            }
-        },
+    marked.walkTokens(tokens, (token) => {
+        // Skip translation only when HTML contains visible content (e.g. <div>text</div>, <img>).
+        // Invisible HTML like comments (<!-- -->) or non-visual tags (<br>, <hr>, <meta>) are preserved as-is.
+        if (token.type === "html" && hasVisibleHtmlContent(token.raw)) {
+            skipTranslate = true;
+        }
     });
 
     if (skipTranslate) {
         return { result: markStr, hasTranslated: false };
     }
 
+    const units: IProtectedUnit[] = [];
+    const textArr: string[] = [];
+    const detectedCache = new Map<string, string>();
+
+    async function getDetected(text: string): Promise<string> {
+        if (!detectedCache.has(text)) {
+            detectedCache.set(text, await detectLanguage(text));
+        }
+        return detectedCache.get(text)!;
+    }
+
+    // Collect block-level translatable units so sentences stay intact (preserving context for NMT)
+    const candidateTokens: any[] = [];
+    marked.walkTokens(tokens, (token) => {
+        if (isTranslatableContainer(token)) {
+            candidateTokens.push(token);
+        }
+    });
+
     let hasTranslated = false;
+
+    for (const token of candidateTokens) {
+        const rawText = unescape(token.text).replace(/\s*\n\s*/g, " ").trim();
+        if (!rawText || rawText.indexOf('$(') === 0) {
+            continue;
+        }
+
+        const { masked, codes } = protectInlineCode(rawText);
+        // Strip placeholders only for language detection so code identifiers do not skew CLD3
+        const detectSample = masked.replace(/⟦\d+⟧/g, " ").trim();
+        if (detectSample) {
+            const detected = await getDetected(detectSample);
+            if (translateManager.opts.to?.indexOf(detected) === 0) {
+                continue;
+            }
+        }
+
+        hasTranslated = true;
+        const slotIndex = textArr.length;
+        textArr.push(masked);
+        units.push({ masked, codes, token, slotIndex });
+    }
+
+    let translateError: string | null = null;
+    let emptyResponse = false;
+
+    if (textArr.length > 0) {
+        const raw = await translateManager.translate(textArr.join("\n"));
+        if (!raw || !raw.trim()) {
+            emptyResponse = true;
+            translateError = "翻译结果为空（请检查当前翻译源、网络或代理）";
+        } else {
+            // textArr contains only non-empty single-line units, so drop blank lines inserted by LLMs
+            const translated = raw.split(/\r?\n/).filter((line) => line.trim().length > 0);
+            for (const unit of units) {
+                let piece: string;
+                if (unit.slotIndex >= translated.length) {
+                    translateError = translateError || `译文行数不匹配（原文 ${textArr.length} 行，译文 ${translated.length} 行）`;
+                    piece = "";
+                } else if (!translated[unit.slotIndex]?.trim()) {
+                    translateError = translateError || `第 ${unit.slotIndex + 1} 行译文为空（原文 ${textArr.length} 行，译文 ${translated.length} 行）`;
+                    piece = "";
+                } else {
+                    piece = restoreInlineCode(translated[unit.slotIndex], unit.codes);
+                }
+                unit.token.text = piece;
+                unit.token.tokens = piece ? marked.Lexer.lexInline(piece) : [];
+            }
+        }
+    }
+
+    if (emptyResponse && translateError) {
+        return { result: `**Translate Error**: ${translateError}`, hasTranslated: true };
+    }
 
     const activeRenderer = options?.excludeCode
         ? Object.assign(Object.create(renderer), {
@@ -162,55 +255,13 @@ export async function getMarkdownTextValue(markStr: string, options?: IMarkdownO
         })
         : renderer;
 
-    let result = await marked.parse(markStr, {
-        renderer: activeRenderer,
-        walkTokens: async (token) => {
-
-            if (token.type === "link" && token.title) {
-                let title = unescape(token.title).trim();
-                if (title) {
-                    let arr = title.split("\n");
-                    token.title = (
-                        await Promise.all(
-                            arr.map(async (txt) => {
-                                return translate(txt);
-                            })
-                        )
-                    ).join("\n");
-                }
-            }
-
-            if (token.type === "text") {
-                let text = unescape(token.text).trim();
-                if (text.indexOf('$(') === 0) return;
-                // if(text.indexOf(" ") < 0) return ;
-
-                let arr = text.split("\n");
-                token.text = (
-                    await Promise.all(
-                        arr.map(async (txt) => {
-
-                            // If the original text is in the target language, no more translation will be performed
-                            let detected = await detectLanguage(txt);
-                            if (translateManager.opts.to?.indexOf(detected) === 0) {
-                                return txt;
-                            }
-
-                            hasTranslated = true;
-                            return translate(txt);
-                        })
-                    )
-                ).join("\n");
-
-                console.log(token.text);
-                //   token.text = await translateManager.translate(text,{to});
-            }
-        },
-        async: true,
-    });
+    let result = marked.parser(tokens, { renderer: activeRenderer });
     result = removeTrailingNewlines(result);
     if (options?.excludeCode) {
         result = result.replace(/^(\s*[-*_]{3,}\s*)+/, "").trim();
+    }
+    if (translateError) {
+        result = `${result}\n\n> ${translateError}`.trim();
     }
     return { result, hasTranslated };
 }

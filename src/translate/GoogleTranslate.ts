@@ -17,7 +17,7 @@ interface IGetToken {
 
 
 export class GoogleTranslate extends BaseTranslate {
-    override readonly maxLen= 500;
+    override readonly maxLen = 2000;
     async _translate(content: string, { from = 'auto', to = 'auto' }: ITranslateOptions): Promise<string> {
         let tld = getConfig<string>('googleTranslate.tld', 'com');
         let mirror = getConfig<string>('googleTranslate.mirror', '');
@@ -36,14 +36,13 @@ export class GoogleTranslate extends BaseTranslate {
             sl: from,
             tl: to,
             hl: to,
-            dt: ['at', 'bd', 'ex', 'ld', 'md', 'qca', 'rw', 'rm', 'ss', 't'],
+            dt: 't',
             ie: 'UTF-8',
             oe: 'UTF-8',
             otf: 1,
             ssel: 0,
             tsel: 0,
-            kc: 7,
-            q: content
+            kc: 7
         };
         if (token && token.name) {
             data[token.name] = token.value;
@@ -51,6 +50,8 @@ export class GoogleTranslate extends BaseTranslate {
         url = url + '?' + querystring.stringify(data);
         const agent = getProxyAgent();
         let res: any = await got(url, {
+            method: 'POST',
+            form: { q: content },
             agent: agent ? { https: agent, http: agent } : undefined,
             timeout: { request: 10000 },
             headers: {
@@ -63,11 +64,7 @@ export class GoogleTranslate extends BaseTranslate {
             return '';
         }
         let result = sentences
-            .map(([trans]) => {
-                if (trans) {
-                    return trans.replace(/((\/|\*|-) )/g, '$2');
-                }
-            })
+            .map(([trans]) => trans || '')
             .join('');
         return result;
     }
