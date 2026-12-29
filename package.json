@@ -107,6 +107,16 @@
                 "category": "Comment Translate"
             },
             {
+                "command": "commentTranslate.selectCopilotModel",
+                "title": "Select Copilot Model",
+                "category": "Comment Translate"
+            },
+            {
+                "command": "commentTranslate.clearCache",
+                "title": "Clear Translate Cache",
+                "category": "Comment Translate"
+            },
+            {
                 "command": "commentTranslate.changeTargetLanguage",
                 "title": "%commentTranslate.command.changeTargetLanguage%",
                 "category": "Comment Translate"
@@ -851,6 +861,12 @@
                         "default": "Google",
                         "order": 27,
                         "description": "%commentTranslate.configuration.source%"
+                    },
+                    "commentTranslate.copilot.model": {
+                        "type": "string",
+                        "default": "",
+                        "order": 27,
+                        "description": "Preferred Copilot model id or family for translation (leave empty for automatic selection, or run 'Comment Translate: Select Copilot Model')."
                     },
                     "commentTranslate.maxTranslationLength": {
                         "type": "number",

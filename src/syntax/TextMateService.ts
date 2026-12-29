@@ -257,8 +257,9 @@ export class TextMateService implements ITextMateService {
 
     private _handleGrammarExtensionPointUser(extensionLocation: string, syntax: ITMSyntaxExtensionPoint): void {
 
-        const grammarLocation = path.join(extensionLocation, syntax.path);
-        if (grammarLocation.indexOf(extensionLocation) !== 0) {
+        const normalizedBase = path.normalize(extensionLocation);
+        const grammarLocation = path.join(normalizedBase, syntax.path);
+        if (grammarLocation.indexOf(normalizedBase) !== 0) {
             console.warn(`path error`);
         }
 

@@ -52,7 +52,7 @@ renderer.codespan = function (text) {
     return "`" + he.decode(text) + "`";
 };
 renderer.br = function () {
-    return "\n";
+    return "  \n";
 };
 
 const LIST_ITEM_SEPARATOR = "\0CT_LIST_ITEM\0";
@@ -115,11 +115,15 @@ export interface IMarkdownOptions {
     excludeCode?: boolean;
 }
 
-interface IProtectedUnit {
-    masked: string;
+interface IProtectedLine {
+    text: string;
     codes: string[];
+    slotIndex: number; // -1 when skipped (already in target language)
+}
+
+interface IProtectedUnit {
     token: any;
-    slotIndex: number;
+    lines: IProtectedLine[];
 }
 
 function protectInlineCode(text: string): { masked: string; codes: string[] } {
@@ -191,25 +195,45 @@ export async function getMarkdownTextValue(markStr: string, options?: IMarkdownO
     let hasTranslated = false;
 
     for (const token of candidateTokens) {
-        const rawText = unescape(token.text).replace(/\s*\n\s*/g, " ").trim();
-        if (!rawText || rawText.indexOf('$(') === 0) {
+        const rawUnescaped = unescape(token.text).trim();
+        if (!rawUnescaped || rawUnescaped.indexOf('$(') === 0) {
             continue;
         }
 
-        const { masked, codes } = protectInlineCode(rawText);
-        // Strip placeholders only for language detection so code identifiers do not skew CLD3
-        const detectSample = masked.replace(/⟦\d+⟧/g, " ").trim();
-        if (detectSample) {
-            const detected = await getDetected(detectSample);
-            if (translateManager.opts.to?.indexOf(detected) === 0) {
-                continue;
-            }
+        // Merge soft-wrapped lines unless the previous line ends with sentence punctuation
+        // Exclude \s so trailing Markdown hard-break spaces (e.g. ".  \n") do not swallow the newline
+        const foldedText = rawUnescaped
+            .replace(/([^.!?:;\s])[ \t]*\r?\n[ \t]*/g, "$1 ")
+            .trim();
+        const splitLines = foldedText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+        if (splitLines.length === 0) {
+            continue;
         }
 
-        hasTranslated = true;
-        const slotIndex = textArr.length;
-        textArr.push(masked);
-        units.push({ masked, codes, token, slotIndex });
+        const unitLines: IProtectedLine[] = [];
+        let unitNeedsTranslate = false;
+
+        for (const line of splitLines) {
+            const { masked, codes } = protectInlineCode(line);
+            const detectSample = masked.replace(/⟦\d+⟧/g, " ").trim();
+            if (detectSample) {
+                const detected = await getDetected(detectSample);
+                if (translateManager.opts.to?.indexOf(detected) === 0) {
+                    unitLines.push({ text: line, codes, slotIndex: -1 });
+                    continue;
+                }
+            }
+
+            hasTranslated = true;
+            unitNeedsTranslate = true;
+            const slotIndex = textArr.length;
+            textArr.push(masked);
+            unitLines.push({ text: masked, codes, slotIndex });
+        }
+
+        if (unitNeedsTranslate) {
+            units.push({ token, lines: unitLines });
+        }
     }
 
     let translateError: string | null = null;
@@ -224,18 +248,21 @@ export async function getMarkdownTextValue(markStr: string, options?: IMarkdownO
             // textArr contains only non-empty single-line units, so drop blank lines inserted by LLMs
             const translated = raw.split(/\r?\n/).filter((line) => line.trim().length > 0);
             for (const unit of units) {
-                let piece: string;
-                if (unit.slotIndex >= translated.length) {
-                    translateError = translateError || `译文行数不匹配（原文 ${textArr.length} 行，译文 ${translated.length} 行）`;
-                    piece = "";
-                } else if (!translated[unit.slotIndex]?.trim()) {
-                    translateError = translateError || `第 ${unit.slotIndex + 1} 行译文为空（原文 ${textArr.length} 行，译文 ${translated.length} 行）`;
-                    piece = "";
-                } else {
-                    piece = restoreInlineCode(translated[unit.slotIndex], unit.codes);
+                const pieces: string[] = [];
+                for (const line of unit.lines) {
+                    if (line.slotIndex < 0) {
+                        pieces.push(line.text);
+                    } else if (line.slotIndex >= translated.length) {
+                        translateError = translateError || `译文行数不匹配（原文 ${textArr.length} 行，译文 ${translated.length} 行）`;
+                    } else if (!translated[line.slotIndex]?.trim()) {
+                        translateError = translateError || `第 ${line.slotIndex + 1} 行译文为空（原文 ${textArr.length} 行，译文 ${translated.length} 行）`;
+                    } else {
+                        pieces.push(restoreInlineCode(translated[line.slotIndex], line.codes));
+                    }
                 }
-                unit.token.text = piece;
-                unit.token.tokens = piece ? marked.Lexer.lexInline(piece) : [];
+                const combined = pieces.join("  \n");
+                unit.token.text = combined;
+                unit.token.tokens = combined ? marked.Lexer.lexInline(combined) : [];
             }
         }
     }

@@ -1,20 +1,28 @@
 import { ChatContext, ChatRequest, ChatResponseStream, CancellationToken, LanguageModelChat, lm, LanguageModelChatMessage, chat, ExtensionContext, Uri } from "vscode";
-import { getConfig } from "../configuration";
+import { getConfig, onConfigChange } from "../configuration";
 import { getTranslatePrompt, getVarPrompt, getWordPrompt, getHoverTranslatePrompt } from "./prompt";
 import { getUserLanguage } from "../translate/manager";
 
 let model: LanguageModelChat | undefined;
+onConfigChange('copilot.model', () => {
+    model = undefined;
+});
+
 export async function getModel(): Promise<LanguageModelChat | undefined> {
     if (!model) {
+        const preferred = getConfig<string>('copilot.model', '');
         const models = await lm.selectChatModels({ vendor: 'copilot' });
-        if (models.length > 0) {
-            model =
-                models.find(m => m.family === 'auto' || m.id.toLowerCase().includes('auto')) ||
-                models[0];
-        } else {
-            const allModels = await lm.selectChatModels();
-            model = allModels[0];
+        const allModels = models.length > 0 ? models : await lm.selectChatModels();
+        if (preferred) {
+            const matched = allModels.find(m => m.id === preferred || m.family === preferred);
+            if (matched) {
+                model = matched;
+                return model;
+            }
         }
+        model =
+            allModels.find(m => m.family === 'auto' || m.id.toLowerCase().includes('auto')) ||
+            allModels[0];
     }
 
     return model;

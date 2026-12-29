@@ -1,6 +1,6 @@
 import { ITranslateOptions, TranslateManager } from "comment-translate-manager";
 import { getConfig, onConfigChange } from "../configuration";
-import { env, ExtensionContext } from "vscode";
+import { env, ExtensionContext, Memento } from "vscode";
 import { ITranslateConfig, TranslateExtensionProvider } from "./translateExtension";
 import { GoogleTranslate } from "./GoogleTranslate";
 import { BingTranslate } from "./BingTranslate";
@@ -12,9 +12,23 @@ import { TranSmartTranslate } from "./TranSmartTranslate";
 export let translateManager: TranslateManager;
 export let translateExtensionProvider: TranslateExtensionProvider
 
+let _workspaceState: Memento | undefined;
 const sessionTranslateCache = new Map<string, string>();
 const pendingTranslateTasks = new Map<string, Promise<string>>();
 const MAX_SESSION_CACHE_SIZE = 1000;
+
+const PERSISTENT_CACHE_KEY_RE = /-from\[[^\]]*\]to\[[^\]]*\]-/;
+
+export async function clearTranslateCache(): Promise<number> {
+    sessionTranslateCache.clear();
+    let cleared = 0;
+    if (_workspaceState) {
+        const keys = _workspaceState.keys().filter((k) => PERSISTENT_CACHE_KEY_RE.test(k));
+        await Promise.all(keys.map((k) => _workspaceState!.update(k, undefined)));
+        cleared = keys.length;
+    }
+    return cleared;
+}
 
 function trimSessionCache() {
     if (sessionTranslateCache.size <= MAX_SESSION_CACHE_SIZE) {
@@ -68,6 +82,7 @@ export function initTranslate(context: ExtensionContext) {
     let userLanguage = getUserLanguage();
     const targetLanguage = getConfig('targetLanguage', userLanguage);
     const sourceLanguage = getConfig('sourceLanguage', 'auto');
+    _workspaceState = context.workspaceState;
     // 最多单次可以翻译10000字符。 内部会分拆请求翻译服务。
     translateManager = new TranslateManager(context.workspaceState, getConfig<number>('maxTranslationLength', 10000), { from: sourceLanguage, to: targetLanguage });
     onConfigChange('maxTranslationLength', (maxLen: number) => {

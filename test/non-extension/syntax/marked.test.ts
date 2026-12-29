@@ -25,7 +25,8 @@ describe("Marked", () => {
 
         const code = await getMarkdownTextValue('1. hello world');
 
-        console.log(code);
+        expect(code.hasTranslated).toBe(true);
+        expect(code.result).toBe('1. 你好，世界');
     });
 
     test("Use marked to get the text value", async () => {
@@ -33,8 +34,7 @@ describe("Marked", () => {
         let code = await getFixtureFile("live-share-public-preview.md");
         let tokens = marked.lexer(code);
 
-
-        console.log(tokens);
+        expect(tokens.length).toBeGreaterThan(0);
     });
 
 
@@ -198,6 +198,28 @@ describe("List rendering and translation fallback", () => {
         expect(result.result).toBe("第一 `a`\n\n第二 `b` 和 `c`\n\n第三 `d`");
         expect(result.result).not.toContain("译文为空");
     });
+
+    test("should preserve line breaks when lines end with sentence punctuation and trailing spaces", async () => {
+        const input = [
+            "Only use InMemorySaver for debugging.  ",
+            "For production install postgres.  ",
+            "If using deployment, no checkpointer is needed."
+        ].join("\n");
+
+        (translateManager.translate as jest.Mock).mockImplementationOnce(async (text: string) => {
+            expect(text.split("\n")).toHaveLength(3);
+            return [
+                "仅将 InMemorySaver 用于调试。",
+                "生产环境请安装 postgres。",
+                "如果使用部署，则无需指定检查点器。"
+            ].join("\n");
+        });
+
+        const result = await getMarkdownTextValue(input);
+        expect(result.result).toBe(
+            "仅将 InMemorySaver 用于调试。  \n生产环境请安装 postgres。  \n如果使用部署，则无需指定检查点器。"
+        );
+    });
 });
 
 describe("Marked", () => {
@@ -259,7 +281,8 @@ describe("Marked", () => {
         let markdownText = await getFixtureFile("live-share-public-preview.md");
 
         const { tokenRanges, tokens } = lexerWithRange(markdownText);
-        console.log(tokenRanges, tokens);
+        expect(tokenRanges.length).toBe(tokens.length);
+        expect(tokens.length).toBeGreaterThan(0);
     });
 
 
