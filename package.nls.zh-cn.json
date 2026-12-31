@@ -1,4 +1,7 @@
 {
+    "commentTranslate.configuration.hoverPosition": "悬浮译文的首选位置，修改后立即生效。受其他 Provider 注册顺序影响，不能保证绝对顺序。",
+    "commentTranslate.configuration.hoverPosition.top": "尽量在原生悬浮内容（包括签名）上方显示译文。启用后台原生 Hover 预热（最多 5 次尝试）及一次性重新注册。",
+    "commentTranslate.configuration.hoverPosition.bottom": "使用原始通配 Provider 注册方式，通常在原生悬浮内容下方显示译文。不进行后台预热或优先级重新注册。",
     "commentTranslate.displayName": "注释翻译",
     "commentTranslate.description": "这个插件帮助开发者翻译代码中的注释、字符串、代码提示、错误提醒和变量名称等内容。",
     "commentTranslate.command.showHover": "显示悬浮翻译",

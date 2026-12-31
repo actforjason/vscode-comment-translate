@@ -2,6 +2,7 @@ import {
     CancellationToken,
     commands,
     Diagnostic,
+    Disposable,
     ExtensionContext,
     Hover,
     languages,
@@ -10,6 +11,7 @@ import {
     Range,
     TextDocument,
     window,
+    workspace,
 } from "vscode";
 import { getConfig } from "../configuration";
 import { ShortLive } from "../util/short-live";
@@ -19,6 +21,8 @@ import { compileMarkdown, getMarkdownTextValue } from "../syntax/marked";
 import { ICommentBlock } from "../interface";
 import { createComment } from "../syntax/Comment";
 import { createHoverMarkdownString } from "./hoverUtil";
+import { HoverRegistration } from "./hoverRegistration";
+import { getHoverWarmupPositions, hasNativeHoverContent } from "./hoverWarmup";
 
 export let shortLive = new ShortLive<{ uri: string; line: number }>(
     (prev, curr) => prev.uri === curr.uri && Math.abs(prev.line - curr.line) <= 1,
@@ -35,7 +39,7 @@ export function triggerManualHover(uri: string, line: number) {
 }
 let last: Map<string, Range> = new Map();
 
-let working: Set<String> = new Set();
+let working: Set<string> = new Set();
 
 async function commentProvideHover(
     document: TextDocument,
@@ -150,14 +154,7 @@ async function translateTypeLanguageProvideHover(
         return null;
     }
 
-    let hoverId = getHoverId(document, position);
-    working.add(hoverId); // 标识当前位置进行处理中。  当前Provider将忽略当次请求，规避循环调用。
-    let res = await commands.executeCommand<Hover[]>(
-        "vscode.executeHoverProvider",
-        document.uri,
-        position
-    );
-    working.delete(hoverId); // 移除处理中的标识，使其他正常hover的响应
+    const res = await requestNativeHovers(document, position);
     // let targetLanguage = getConfig<string>('targetLanguage', userLanguage);
 
     // let contents:{tokens:IMarkdownReplceToken[]}[] = [];
@@ -266,12 +263,44 @@ function getHoverId(document: TextDocument, position: Position) {
     return `${document.uri.toString()}-${position.line}-${position.character}`;
 }
 
+// Suppress our provider only at the requested position, including during background warmup.
+async function requestNativeHovers(document: TextDocument, position: Position): Promise<Hover[]> {
+    const hoverId = getHoverId(document, position);
+    working.add(hoverId);
+    try {
+        return await commands.executeCommand<Hover[]>(
+            "vscode.executeHoverProvider",
+            document.uri,
+            position
+        ) || [];
+    } finally {
+        working.delete(hoverId);
+    }
+}
+
 export function registerHover(
     context: ExtensionContext,
     canLanguages: string[] = []
 ) {
-    let hoverProviderDisposable = languages.registerHoverProvider(
-        '*',
+    let session = createHoverSession(canLanguages);
+    context.subscriptions.push(
+        new Disposable(() => session.dispose()),
+        workspace.onDidChangeConfiguration(event => {
+            if (['hover.position', 'hover.enabled', 'hover.content'].some(key =>
+                event.affectsConfiguration(`commentTranslate.${key}`))) {
+                session.dispose();
+                session = createHoverSession(canLanguages);
+            }
+        })
+    );
+}
+
+function createHoverSession(canLanguages: string[]): Disposable {
+    const top = getConfig<'top' | 'bottom'>('hover.position', 'bottom') === 'top';
+    // 顶部模式使用精确语言匹配；底部模式恢复通配选择器，不进行预热或抢占注册顺序。
+    const selector = top ? ['*', ...canLanguages] : '*';
+    const registration = new HoverRegistration(() => languages.registerHoverProvider(
+        selector,
         {
             async provideHover(document, position, token) {
                 const uri = document.uri.toString();
@@ -298,6 +327,9 @@ export function registerHover(
                         commentProvideHover(document, position, token, canLanguages),
                         diagnosticsProvideHover(document, position),
                     ]);
+                if (top && typeLanguageHover && !token.isCancellationRequested) {
+                    registration.refreshAfterHover(document.languageId);
+                }
                 return mergeHovers(
                     commentHover,
                     diagnosticsHover,
@@ -305,8 +337,47 @@ export function registerHover(
                 );
             },
         }
-    );
-    context.subscriptions.push(hoverProviderDisposable);
+    ));
+    if (!top) return registration;
+
+    const prewarm = (document: TextDocument, position: Position) => {
+        if (document.isClosed || !canLanguages.includes(document.languageId)) return;
+        if (!getConfig<boolean>("hover.enabled") || !getConfig<boolean>("hover.content")) return;
+        let attempt = 0;
+        void registration.prewarm(document.languageId, async () => {
+            if (document.isClosed) return false;
+            if (!getConfig<boolean>("hover.enabled") || !getConfig<boolean>("hover.content")) return false;
+            const lines = Array.from({ length: Math.min(document.lineCount, 100) }, (_, line) => document.lineAt(line).text);
+            // Include the cursor line even when it is outside the bounded initial scan.
+            if (position.line >= lines.length && position.line < document.lineCount) {
+                const word = document.getWordRangeAtPosition(position);
+                if (word && !working.has(getHoverId(document, word.start))) {
+                    const hovers = await requestNativeHovers(document, word.start);
+                    if (hasNativeHoverContent(hovers)) return true;
+                }
+            }
+            const candidates = getHoverWarmupPositions(lines, position);
+            if (candidates.length === 0) return false;
+            const candidate = candidates[attempt++ % candidates.length];
+            const probe = new Position(candidate.line, candidate.character);
+            if (working.has(getHoverId(document, probe))) return false;
+            const hovers = await requestNativeHovers(document, probe);
+            return hasNativeHoverContent(hovers);
+        }).catch(error => {
+            outputChannel.appendLine(`[Hover prewarm] ${document.languageId}: ${String(error)}`);
+        });
+    };
+
+    const subscriptions = [
+        registration,
+        workspace.onDidOpenTextDocument(document => prewarm(document, new Position(0, 0))),
+        window.onDidChangeActiveTextEditor(editor => {
+            if (editor) prewarm(editor.document, editor.selection.active);
+        })
+    ];
+    const editor = window.activeTextEditor;
+    if (editor) prewarm(editor.document, editor.selection.active);
+    return Disposable.from(...subscriptions);
 }
 
 function selectionContains(

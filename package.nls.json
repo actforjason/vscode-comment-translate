@@ -1,4 +1,7 @@
 {
+    "commentTranslate.configuration.hoverPosition": "Preferred position of translated hover content. Changes apply immediately. Provider ordering is best effort.",
+    "commentTranslate.configuration.hoverPosition.top": "Prefer translations above native hover content, including signatures. Enables background native-hover warmup (up to 5 attempts) and one-time re-registration.",
+    "commentTranslate.configuration.hoverPosition.bottom": "Use the original wildcard provider registration, normally displaying translations below native hover content. No background warmup or priority re-registration.",
     "commentTranslate.displayName": "Comment Translate",
     "commentTranslate.description": "This extension helps developers translate comments, strings, code hints, error messages, and variable names in their code.",
     "commentTranslate.command.showHover": "Show Hover Translation",
